@@ -27,6 +27,9 @@ For endpoints please visit the V1 documentation: https://eaxapi.utilibox.tech/v1
 The release is unsigned; Energy Action does not currently provide a signed `.pqx`. For production, your IT team can sign the downloaded `.mez` with an organisation-controlled certificate, including a self-signed certificate, and trust that certificate without lowering Power BI Desktop's recommended security setting:
 
 1. Follow [Microsoft's signing instructions](https://learn.microsoft.com/en-us/power-query/handling-connector-signing) to install MakePQX, **pack** the `.mez` into a `.pqx`, then **sign** and **verify** the `.pqx`. Keep the certificate's private key and password secure.
+
+   With a self-signed certificate, `verify` may report `UntrustedRoot` unless the certificate is also in the machine's trusted root store.
+
 2. Install the signed `.pqx` in the Custom Connectors directory. An administrator must add the signing certificate's thumbprint to the `TrustedCertificateThumbprints` (`REG_MULTI_SZ`) value under `HKEY_LOCAL_MACHINE\Software\Policies\Microsoft\Power BI Desktop` on each Power BI Desktop machine, as described in [Microsoft's trust instructions](https://learn.microsoft.com/en-us/power-bi/connect-data/desktop-trusted-third-party-connectors).
 
 IT must trust the new thumbprint if the signing certificate changes. Signing confirms the package has not changed since it was signed; it does not independently verify the source of the unsigned `.mez`.
@@ -38,6 +41,8 @@ Only on development machines, you may instead set `File > Options and settings >
 2. Copy the connector to a folder the gateway service account (by default `NT SERVICE\PBIEgwService`) can read, and give it read permissions.
 3. In the gateway app, point "Connectors" at that folder.
 4. In the Power BI service gateway cluster settings, enable custom connectors, then add a data source connection for the connector using **Client credentials**. The gateway validates the credentials by fetching one record from `companies`.
+
+As far as we know, Power BI Dataflows Gen1 don't support custom connectors. For those, call the API from a blank query using the client credentials flow.
 
 ## Developing the connector
 1. Install VS Code and the Power Query SDK extension: https://marketplace.visualstudio.com/items?itemName=PowerQuery.vscode-powerquery-sdk
