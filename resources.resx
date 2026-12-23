@@ -123,4 +123,16 @@
   <data name="ButtonTitle" xml:space="preserve">
     <value>UtiliboxApiV1PowerBiConnector</value>
   </data>
+  <data name="DataSourceLabel" xml:space="preserve">
+    <value>Utilibox API v1</value>
+  </data>
+  <data name="AuthenticationLabel" xml:space="preserve">
+    <value>Client credentials</value>
+  </data>
+  <data name="ClientIdLabel" xml:space="preserve">
+    <value>Client ID</value>
+  </data>
+  <data name="ClientSecretLabel" xml:space="preserve">
+    <value>Client secret</value>
+  </data>
 </root>

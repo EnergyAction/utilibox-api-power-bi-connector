@@ -1,58 +1,51 @@
 # utilibox-api-power-bi-connector
-A simple custom Power bi connector that uses the authentication_token flow to connect to the Utilibox API
+A custom Power BI connector for the Utilibox API v1. It authenticates with an Energy Action issued client ID and client secret using the OAuth2 client credentials flow. The credentials are entered in Power BI's credential dialog and stored by Power BI; no secrets are packaged with the connector.
 
-## Getting Started
-1. Request a Utilibox API v1 `client id` and `client secret` from Energy Action.  Energy Action will issue you a client with scope `Company-Client-App`
-2. Install Power BI Desktop
-3. Install a standard Power BI gateway https://learn.microsoft.com/en-us/data-integration/gateway/service-gateway-install#download-and-install-a-standard-gateway https://go.microsoft.com/fwlink/?LinkId=2116849&clcid=0x409
-4. Install VS Code
-5. Install the Power Query SDK extension for VS Code: https://marketplace.visualstudio.com/items?itemName=PowerQuery.vscode-powerquery-sdk
-6. Clone this repository
-7. Open the root folder of the repository in VS Code
-8. Enter the client id obtained in (1) into file `client_id.txt` and the client secret obtained in (1) into file `client_secret.txt`
-9. Run Set Credential function - for it to succeed you'll need to sign in with your UB username and password.  The console should show something like this when you initiate this:
+## Using the connector
+1. Request a Utilibox API v1 `client id` and `client secret` from Energy Action. The client must be allowed the `client_credentials` grant and the `Company-Client-App` scope.
+2. Install the signed connector (`.pqx`) or the development build (`.mez`) into your Power BI Desktop "Custom Connectors" directory (usually `<user>/Documents/Power BI Desktop/Custom Connectors`). See [Trusting the connector](#trusting-the-connector).
+3. In Power BI, select "Get data from another source", search for "Utilibox" and select `UtiliboxApiV1PowerBiConnector`.
+4. Enter an API path, for example `companies` or `sites?CompanyId=123`. Full URLs starting with `https://eaxapi.utilibox.tech/v1/` are also accepted, e.g.
+   `= UtiliboxApiV1PowerBiConnector.Contents("companies")`
+5. When prompted for credentials, choose **Client credentials** and enter the client ID and client secret.
+
+For endpoints please visit the V1 documentation: https://eaxapi.utilibox.tech/v1/swagger/index.html
+
+### Behaviour
+- Requests can only be made to `https://eaxapi.utilibox.tech/v1/`. Other hosts are rejected so the access token is never sent elsewhere.
+- List endpoints are paged automatically (`Page` from 0, 100 records per page) until an empty page is returned. To fetch a single page instead, include `Page` and/or `Count` in the path, e.g. `companies?Page=0&Count=100`.
+- Lists of objects are returned as tables; other responses (single objects, counts) are returned as records or values.
+- A new access token is requested on each refresh, so scheduled refreshes don't expire.
+
+### Upgrading from the previous (sign-in) version
+- Existing reports must re-enter credentials: the connector now uses **Client credentials** instead of interactive sign-in.
+- Results from list endpoints are now tables. Remove any `Table.FromList`/"To Table" steps that converted the old list output.
+- Calls without a path (`Contents()`/`Contents(null)`) are no longer supported.
+- Need the old connector? It's available as release [v0.1.0](https://github.com/EnergyAction/utilibox-api-power-bi-connector/releases/tag/v0.1.0).
+
+## Trusting the connector
+For production use, sign the connector and trust its certificate rather than lowering Power BI's security settings:
+1. Sign the `.mez` into a `.pqx` with `MakePQX.exe sign` and a code signing certificate. See https://learn.microsoft.com/en-us/power-query/handling-connector-signing
+2. Add the certificate thumbprint to the `TrustedCertificateThumbprints` (`REG_MULTI_SZ`) value under `HKEY_LOCAL_MACHINE\Software\Policies\Microsoft\Power BI Desktop` on each Power BI Desktop machine. See https://learn.microsoft.com/en-us/power-bi/connect-data/desktop-trusted-third-party-connectors
+
+Only on development machines, you may instead set `File > Options and settings > Options > Security > Data Extensions` to `(Not Recommended) Allow any extension to load without validation or warning` and restart Power BI Desktop.
+
+## Using the connector with an on-premises data gateway
+1. Install a standard Power BI gateway: https://learn.microsoft.com/en-us/data-integration/gateway/service-gateway-install#download-and-install-a-standard-gateway
+2. Copy the connector to a folder the gateway service account (by default `NT SERVICE\PBIEgwService`) can read, and give it read permissions.
+3. In the gateway app, point "Connectors" at that folder.
+4. In the Power BI service gateway cluster settings, enable custom connectors, then add a data source connection for the connector using **Client credentials**. The gateway validates the credentials by fetching one record from `companies`.
+
+## Developing the connector
+1. Install VS Code and the Power Query SDK extension: https://marketplace.visualstudio.com/items?itemName=PowerQuery.vscode-powerquery-sdk
+2. Clone this repository and open its root folder in VS Code.
+3. Run the **Set credential** command, choose `UsernamePassword`, and enter the client ID as the username and the client secret as the password. Never commit credentials to this repository.
+4. Run **TestConnection** to build `bin/AnyCPU/Debug/UtiliboxApiV1PowerBiConnector.mez` and test the connection. A successful run looks like:
 ```
-tools\PQTest.exe set-credential
-				--extension "UtiliboxApiV1PowerBiConnector\bin\AnyCPU\Debug\UtiliboxApiV1PowerBiConnector.mez"
-				--queryFile "UtiliboxApiV1PowerBiConnector\UtiliboxApiV1PowerBiConnector.query.pq"
-				--prettyPrint
-				-ak "OAuth"
-				--interactive
-```
-it should then launch a login window where you can enter your username and password (as you would to access Utilibox), and your MFA code.  If it succeeds, the response in console should show something like:
-```
-[Info]	CreateAuthState {
-    "Details": {
-        "Kind": "UtiliboxApiV1PowerBiConnector",
-        "Path": "UtiliboxApiV1PowerBiConnector",
-        "NormalizedPath": "UtiliboxApiV1PowerBiConnector",
-        "IsDefaultForKind": false
-    },
-    "Message": "Successfully set credential",
-    "Status": "Success"
-}
-```
-10. Run the TestConnection function to build and test the PowerBI connector .mez file.  The console should show something like this when you initiate it:
-```
-tools\PQTest.exe test-connection
-				--extension "UtiliboxApiV1PowerBiConnector\bin\AnyCPU\Debug\UtiliboxApiV1PowerBiConnector.mez"
-				--queryFile "UtiliboxApiV1PowerBiConnector\UtiliboxApiV1PowerBiConnector.query.pq"
-				--prettyPrint
 [Info]	TestConnection result {
-    "Details": "UtiliboxApiV1PowerBiConnector.Contents(null)",
+    "Details": "UtiliboxApiV1PowerBiConnector.Contents(\"companies?Page=0&Count=1\")",
     "Message": "TestConnection succeeded",
     "Status": "Success"
 }
 ```
-11. Copy the PowerBI connector mez file from `<repository-root>/bin/AnyCPU/Debug/UtiliboxApiV1PowerBiConnector.mez` to your local Power BI Desktop "Custom Connectors" directory (usually `<user>/Documents/Power BI Desktop/Custom Connectors`)
-12. Give the gateway service account (by default `NT SERVICE\PBIEgwService`)read permissions on the local Power BI Desktop "Custom Connectors" directory (usually `<user>/Documents/Power BI Desktop/Custom Connectors`).
-13. Add the custom data connector to the on-premises data gateway by pointing it to load custom data connectors from the folder where your connector is located.
-14. Launch Power BI
-15. Adjust the data extension security settings to allow custom data connectors.  In Power BI Desktop, select `File > Options and settings > Options > Security`. Under `Data Extensions`, select `(Not Recommended) Allow any extension to load without validation or warning`. Select `OK`, and then restart Power BI Desktop.
-16. In Power BI - create a blank report > "Get data from another source" in the "Get Data" dialog that pops up, search for "Utilibox" and select `UtiliboxApiV1PowerBiConnector (Beta) (Custom)` > click `Continue`
-17. In the fx box, replace null with the an example url of the UB V1 API endpoint
-    i.e. change
-    `= UtiliboxApiV1PowerBiConnector.Contents(null)`
-    to
-    `= UtiliboxApiV1PowerBiConnector.Contents("https://eaxapi.utilibox.tech/v1/companies")`
-18. For endpoints please visit the V1 documentation here: https://eaxapi.utilibox.tech/v1/swagger/index.html
+5. Edit `UtiliboxApiV1PowerBiConnector.query.pq` to try other paths.

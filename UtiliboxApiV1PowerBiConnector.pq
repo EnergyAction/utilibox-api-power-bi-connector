@@ -1,45 +1,130 @@
-﻿// This file contains the Data Connector logic for the Utilibox Power BI Connector
-// Note that prior to build you must first enter your client id and client secret respectively into client_id.txt and client_secret.txt
-// Then run the Set credential function
-// And finally run the "Run TestConnection" function to build the Power BI connector .mez file and test the connection works.
+﻿// This file contains the Data Connector logic for the Utilibox Power BI Connector.
+// Users authenticate with an Energy Action issued client ID and client secret (OAuth2 client credentials),
+// entered in Power BI's credential dialog. No secrets are packaged with the connector.
 section UtiliboxApiV1PowerBiConnector;
 
-// OAuth2 values
-client_id = Text.FromBinary(Extension.Contents("client_id.txt"));
-client_secret = Text.FromBinary(Extension.Contents("client_secret.txt"));
-redirect_uri = "https://oauth.powerbi.com/views/oauthredirect.html";
 token_uri = "https://identityserver.sts.identity.utilibox.tech/connect/token";
-authorize_uri = "https://identityserver.sts.identity.utilibox.tech/connect/authorize";
-logout_uri = "https://identityserver.sts.identity.utilibox.tech/connect/endsession";
+scope = "Company-Client-App";
+// Access tokens are only ever sent to this base URL.
+api_base_uri = "https://eaxapi.utilibox.tech/v1/";
+page_size = 100;
 
-// Login modal window dimensions
-windowWidth = 720;
-windowHeight = 1024;
-
-// OAuth2 scope
-scope_prefix = "";
-scopes = {
-    "Company-Client-App",
-    "openid"
-};
+ContentsType = type function (
+    path as (type text meta [
+        DataSource.Path = false,
+        Documentation.FieldCaption = "API path",
+        Documentation.FieldDescription = "Utilibox API v1 path, e.g. companies or sites?CompanyId=123. Full URLs starting with " & api_base_uri & " are also accepted.",
+        Documentation.SampleValues = {"companies"}
+    ])
+) as any;
 
 [DataSource.Kind="UtiliboxApiV1PowerBiConnector", Publish="UtiliboxApiV1PowerBiConnector.Publish"]
-shared UtiliboxApiV1PowerBiConnector.Contents = (optional url as text) =>
+shared UtiliboxApiV1PowerBiConnector.Contents = Value.ReplaceType(ContentsImpl, ContentsType);
+
+ContentsImpl = (path as text) =>
     let
-        response = if (url <> null) then Json.Document(Web.Contents(url)) else "No API URL provided.  Please enter an API URL and try again."
+        request = ResolveRequest(path),
+        query = request[Query],
+        accessToken = GetAccessToken(),
+        hasExplicitPaging = List.ContainsAny(List.Transform(Record.FieldNames(query), Text.Lower), {"page", "count"}),
+        data =
+            if hasExplicitPaging then
+                ApiGet(request[RelativePath], query, accessToken)
+            else
+                GetAllPages((page) => ApiGet(request[RelativePath], query & [Page = Text.From(page), Count = Text.From(page_size)], accessToken))
     in
-        response;
+        ToTable(data);
+
+// Requests pages (Page is 0-based) until an empty page is returned. Non-list responses (single records, counts)
+// are returned as-is. If a page repeats the previous one, the endpoint is ignoring Page, so paging stops.
+GetAllPages = (getPage as function) =>
+    let
+        first = getPage(0),
+        pages = List.Generate(
+            () => [Page = 0, Data = first],
+            each [Data] <> null,
+            (state) =>
+                let
+                    next = getPage(state[Page] + 1),
+                    isDone = not (next is list) or List.IsEmpty(next) or List.First(next) = List.First(state[Data])
+                in
+                    [Page = state[Page] + 1, Data = if isDone then null else next],
+            each [Data]
+        )
+    in
+        if first is list and not List.IsEmpty(first) then List.Combine(pages) else first;
+
+// Lists of JSON objects become tables; other responses (single objects, counts) are returned unchanged.
+ToTable = (data) =>
+    if data is list and List.MatchesAll(data, each _ is record) then
+        Table.FromRecords(data, List.Distinct(List.Combine(List.Transform(data, Record.FieldNames))), MissingField.UseNull)
+    else
+        data;
+
+ApiGet = (relativePath as text, query as record, accessToken as text) =>
+    let
+        response = Web.Contents(api_base_uri, [
+            RelativePath = relativePath,
+            Query = query,
+            Headers = [Authorization = "Bearer " & accessToken, Accept = "application/json"],
+            ManualCredentials = true,
+            ManualStatusHandling = {400, 401, 403, 404, 500}
+        ]),
+        buffered = Binary.Buffer(response),
+        status = Value.Metadata(response)[Response.Status],
+        details = [Path = relativePath, Status = status, Response = Text.Start(Text.FromBinary(buffered), 1000)],
+        result =
+            if status = 401 then
+                error Extension.CredentialError(Credential.AccessDenied, "The Utilibox API rejected the access token. Check the client ID and secret.")
+            else if status = 403 then
+                error Error.Record("Utilibox.Forbidden", "This client isn't permitted to access '" & relativePath & "'. Contact Energy Action to check the client's access.", details)
+            else if status = 404 then
+                error Error.Record("Utilibox.NotFound", "The Utilibox API path '" & relativePath & "' wasn't found. Check the path against the API documentation.", details)
+            else if status >= 400 then
+                error Error.Record("Utilibox.ApiError", "The Utilibox API returned HTTP " & Text.From(status) & " for '" & relativePath & "'.", details)
+            else
+                Json.Document(buffered)
+    in
+        result;
+
+// Converts a user-supplied path (or full API URL) into a RelativePath/Query pair under api_base_uri,
+// rejecting anything that would send the access token to another host.
+ResolveRequest = (path as text) as record =>
+    let
+        trimmed = Text.Trim(path),
+        relative =
+            if Text.StartsWith(trimmed, api_base_uri, Comparer.OrdinalIgnoreCase) then
+                Text.Range(trimmed, Text.Length(api_base_uri))
+            else if Text.Contains(trimmed, "://") or Text.Contains(trimmed, "\") then
+                error Error.Record("Expression.Error", "Only Utilibox API v1 paths are supported. Enter a path such as ""companies"", or a URL starting with " & api_base_uri & ".", path)
+            else
+                Text.TrimStart(trimmed, "/"),
+        relativePath = Text.BeforeDelimiter(relative, "?"),
+        queryText = Text.AfterDelimiter(relative, "?"),
+        query = if queryText = "" then [] else Uri.Parts("http://localhost/?" & queryText)[Query],
+        target = Uri.Parts(api_base_uri & relativePath),
+        base = Uri.Parts(api_base_uri),
+        isValid = relativePath <> ""
+            and target[Scheme] = base[Scheme]
+            and target[Host] = base[Host]
+            and target[Port] = base[Port]
+            and not List.Contains(Text.Split(relativePath, "/"), "..")
+    in
+        if isValid then
+            [RelativePath = relativePath, Query = query]
+        else
+            error Error.Record("Expression.Error", "Invalid Utilibox API v1 path. Enter a path such as ""companies"".", path);
 
 
 // Data Source Kind description
 UtiliboxApiV1PowerBiConnector= [
-    TestConnection = (dataSourcePath) => { "UtiliboxApiV1PowerBiConnector.Contents", null },
+    // Makes a real authenticated call (one record only) so the gateway validates the credential.
+    TestConnection = (dataSourcePath) => { "UtiliboxApiV1PowerBiConnector.Contents", "companies?Page=0&Count=1" },
     Authentication = [
-        OAuth = [
-            StartLogin=StartLogin,
-            FinishLogin=FinishLogin,
-            Refresh=Refresh,
-            Logout=Logout
+        UsernamePassword = [
+            UsernameLabel = Extension.LoadString("ClientIdLabel"),
+            PasswordLabel = Extension.LoadString("ClientSecretLabel"),
+            Label = Extension.LoadString("AuthenticationLabel")
         ]
     ],
     Label = Extension.LoadString("DataSourceLabel")
@@ -50,83 +135,48 @@ UtiliboxApiV1PowerBiConnector.Publish = [
     Beta = true,
     Category = "Other",
     ButtonText = { Extension.LoadString("ButtonTitle"), Extension.LoadString("ButtonHelp") },
-    LearnMoreUrl = "https://powerbi.microsoft.com/",
+    LearnMoreUrl = "https://eaxapi.utilibox.tech/v1/swagger/index.html",
     SourceImage = UtiliboxApiV1PowerBiConnector.Icons,
     SourceTypeImage = UtiliboxApiV1PowerBiConnector.Icons
 ];
 
-// Helper functions for OAuth2: StartLogin, FinishLogin, Refresh, Logout
-StartLogin = (resourceUrl, state, display) =>
+// Exchanges the client ID/secret from the Power BI credential for an access token (client credentials grant).
+// A new token is requested for each evaluation, so there is no refresh token to manage.
+GetAccessToken = () as text =>
     let
-        authorizeUrl = authorize_uri & "?" & Uri.BuildQueryString([
-            response_type = "code",
-            client_id = client_id,
-            redirect_uri = redirect_uri,
-            state = state,
-            scope = GetScopeString(scopes, scope_prefix)
-        ])
-    in
-        [
-            LoginUri = authorizeUrl,
-            CallbackUri = redirect_uri,
-            WindowHeight = 720,
-            WindowWidth = 1024,
-            Context = null
-        ];
-
-FinishLogin = (context, callbackUri, state) =>
-    let
-        // parse the full callbackUri, and extract the Query string
-        parts = Uri.Parts(callbackUri)[Query],
-        // if the query string contains an "error" field, raise an error
-        // otherwise call TokenMethod to exchange our code for an access_token
-        result = if (Record.HasFields(parts, {"error", "error_description"})) then 
-                    error Error.Record(parts[error], parts[error_description], parts)
-                 else
-                    TokenMethod("authorization_code", "code", parts[code])
-    in
-        result;
-
-Refresh = (resourceUrl, refresh_token) => TokenMethod("refresh_token", "refresh_token", refresh_token);
-
-Logout = (token) => logout_uri;
-
-TokenMethod = (grantType, tokenField, code) =>
-    let
-        queryString = [
-            grant_type = "authorization_code",
-            redirect_uri = redirect_uri,
-            client_id = client_id,
-            client_secret = client_secret
-        ],
-        queryWithCode = Record.AddField(queryString, tokenField, code),
-
+        credential = Extension.CurrentCredential(),
         tokenResponse = Web.Contents(token_uri, [
-            Content = Text.ToBinary(Uri.BuildQueryString(queryWithCode)),
+            Content = Text.ToBinary(Uri.BuildQueryString([
+                grant_type = "client_credentials",
+                client_id = credential[Username],
+                client_secret = credential[Password],
+                scope = scope
+            ])),
             Headers = [
-                #"Content-type" = "application/x-www-form-urlencoded",
-                #"Accept" = "application/json"
+                #"Content-Type" = "application/x-www-form-urlencoded",
+                Accept = "application/json"
             ],
-            ManualStatusHandling = {400} 
+            ManualCredentials = true,
+            ManualStatusHandling = {400, 401}
         ]),
-        body = Json.Document(tokenResponse),
-        result = if (Record.HasFields(body, {"error", "error_description"})) then 
-                    error Error.Record(body[error], body[error_description], body)
-                 else
-                    body
+        status = Value.Metadata(tokenResponse)[Response.Status],
+        body = try Json.Document(tokenResponse) otherwise [],
+        errorCode = Record.FieldOrDefault(body, "error", null),
+        description = Record.FieldOrDefault(body, "error_description", null),
+        message = "Utilibox sign-in failed (" & Text.From(Record.FieldOrDefault(body, "error", "HTTP " & Text.From(status))) & ")"
+            & (if description <> null then ": " & description else "") & ".",
+        result =
+            if List.Contains({"invalid_client", "unauthorized_client"}, errorCode) then
+                error Extension.CredentialError(Credential.AccessDenied, message & " Check the client ID and secret.")
+            else if errorCode = "invalid_scope" then
+                error Error.Record("Utilibox.TokenError", message & " The client must be granted the " & scope & " scope by Energy Action.", body)
+            else if errorCode <> null or status >= 400 or not Record.HasFields(body, "access_token") then
+                error Error.Record("Utilibox.TokenError", message, body)
+            else
+                body[access_token]
     in
         result;
 
-Value.IfNull = (a, b) => if a <> null then a else b;
-
-GetScopeString = (scopes as list, optional scopePrefix as text) as text =>
-    let
-        prefix = Value.IfNull(scopePrefix, ""),
-        addPrefix = List.Transform(scopes, each prefix & _),
-        asText = Text.Combine(addPrefix, " ")
-    in
-        asText;
-        
 
 UtiliboxApiV1PowerBiConnector.Icons = [
     Icon16 = { Extension.Contents("UtiliboxApiV1PowerBiConnector16.png"), Extension.Contents("UtiliboxApiV1PowerBiConnector20.png"), Extension.Contents("UtiliboxApiV1PowerBiConnector24.png"), Extension.Contents("UtiliboxApiV1PowerBiConnector32.png") },
