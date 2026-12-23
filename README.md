@@ -3,7 +3,7 @@ A custom Power BI connector for the Utilibox API v1. It authenticates with an En
 
 ## Using the connector
 1. Request a Utilibox API v1 `client id` and `client secret` from Energy Action. The client must be allowed the `client_credentials` grant and the `Company-Client-App` scope.
-2. Install the signed connector (`.pqx`) or the development build (`.mez`) into your Power BI Desktop "Custom Connectors" directory (usually `<user>/Documents/Power BI Desktop/Custom Connectors`). See [Trusting the connector](#trusting-the-connector).
+2. Download the unsigned `.mez` from the [latest release](https://github.com/EnergyAction/utilibox-api-power-bi-connector/releases/latest). For production, have your IT team sign it and install the resulting `.pqx` in your Power BI Desktop "Custom Connectors" directory (usually `<user>/Documents/Power BI Desktop/Custom Connectors`). See [Trusting the connector](#trusting-the-connector).
 3. In Power BI, select "Get data from another source", search for "Utilibox" and select `UtiliboxApiV1PowerBiConnector`.
 4. Enter an API path, for example `companies` or `sites?CompanyId=123`. Full URLs starting with `https://eaxapi.utilibox.tech/v1/` are also accepted, e.g.
    `= UtiliboxApiV1PowerBiConnector.Contents("companies")`
@@ -24,9 +24,12 @@ For endpoints please visit the V1 documentation: https://eaxapi.utilibox.tech/v1
 - Need the old connector? It's available as release [v0.1.0](https://github.com/EnergyAction/utilibox-api-power-bi-connector/releases/tag/v0.1.0).
 
 ## Trusting the connector
-For production use, sign the connector and trust its certificate rather than lowering Power BI's security settings:
-1. Sign the `.mez` into a `.pqx` with `MakePQX.exe sign` and a code signing certificate. See https://learn.microsoft.com/en-us/power-query/handling-connector-signing
-2. Add the certificate thumbprint to the `TrustedCertificateThumbprints` (`REG_MULTI_SZ`) value under `HKEY_LOCAL_MACHINE\Software\Policies\Microsoft\Power BI Desktop` on each Power BI Desktop machine. See https://learn.microsoft.com/en-us/power-bi/connect-data/desktop-trusted-third-party-connectors
+The release is unsigned; Energy Action does not currently provide a signed `.pqx`. For production, your IT team can sign the downloaded `.mez` with an organisation-controlled certificate, including a self-signed certificate, and trust that certificate without lowering Power BI Desktop's recommended security setting:
+
+1. Follow [Microsoft's signing instructions](https://learn.microsoft.com/en-us/power-query/handling-connector-signing) to install MakePQX, **pack** the `.mez` into a `.pqx`, then **sign** and **verify** the `.pqx`. Keep the certificate's private key and password secure.
+2. Install the signed `.pqx` in the Custom Connectors directory. An administrator must add the signing certificate's thumbprint to the `TrustedCertificateThumbprints` (`REG_MULTI_SZ`) value under `HKEY_LOCAL_MACHINE\Software\Policies\Microsoft\Power BI Desktop` on each Power BI Desktop machine, as described in [Microsoft's trust instructions](https://learn.microsoft.com/en-us/power-bi/connect-data/desktop-trusted-third-party-connectors).
+
+IT must trust the new thumbprint if the signing certificate changes. Signing confirms the package has not changed since it was signed; it does not independently verify the source of the unsigned `.mez`.
 
 Only on development machines, you may instead set `File > Options and settings > Options > Security > Data Extensions` to `(Not Recommended) Allow any extension to load without validation or warning` and restart Power BI Desktop.
 
